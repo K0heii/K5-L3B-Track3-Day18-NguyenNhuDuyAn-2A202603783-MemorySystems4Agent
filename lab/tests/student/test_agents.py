@@ -1,40 +1,178 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+import unicodedata
+
+import pytest
 
 from agent_advanced import AdvancedAgent
 from agent_baseline import BaselineAgent
+import benchmark
 from config import load_config
+from memory_store import CompactMemoryManager, UserProfileStore
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
 
 
 def make_config(tmp_path: Path):
-    """TODO CP5: build an isolated config for tests."""
-
-    # Hint:
-    # - point `state_dir` into tmp_path
-    # - reduce compact threshold so compaction happens quickly in tests
-    raise NotImplementedError
+    base = load_config(Path(__file__).resolve().parents[3])
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    return replace(
+        base,
+        state_dir=state_dir,
+        compact_threshold_tokens=80,
+        compact_keep_messages=2,
+        live_mode=False,
+    )
 
 
 def test_user_markdown_read_write_edit(tmp_path: Path) -> None:
-    """TODO CP5: verify `User.md` can be created, updated, and edited."""
+    store = UserProfileStore(tmp_path / "profiles")
 
-    raise NotImplementedError
+    assert store.read_text("an_nguyen") == ""
+    assert store.file_size("an_nguyen") == 0
+
+    written_path = store.write_text("an_nguyen", "# Profile\n- Thành phố: Huế và Huế\n")
+    assert written_path.exists()
+    assert written_path == store.path_for("an_nguyen")
+    assert store.file_size("an_nguyen") > 0
+
+    assert store.edit_text("an_nguyen", "Huế", "Đà Nẵng") is True
+    assert store.read_text("an_nguyen") == "# Profile\n- Thành phố: Đà Nẵng và Huế\n"
+
+    assert store.edit_text("an_nguyen", "không có trong file", "X") is False
+    assert UserProfileStore(tmp_path / "profiles").read_text("an_nguyen").startswith("# Profile")
 
 
 def test_compact_trigger(tmp_path: Path) -> None:
-    """TODO CP5: verify long threads trigger compaction."""
+    cfg = make_config(tmp_path)
+    manager = CompactMemoryManager(
+        threshold_tokens=cfg.compact_threshold_tokens,
+        keep_messages=cfg.compact_keep_messages,
+    )
 
-    raise NotImplementedError
+    manager.append("thread_long", "user", "Mình tên là Minh Tâm.")
+    for i in range(6):
+        manager.append(
+            "thread_long",
+            "user",
+            f"Ghi chú dài về kiến trúc bộ nhớ cho tác tử thông minh đoạn {i}. " * 6,
+        )
+    manager.append("thread_long", "user", "Tin nhắn gần nhất thứ nhất.")
+    manager.append("thread_long", "user", "Tin nhắn gần nhất thứ hai.")
+
+    ctx = manager.context("thread_long")
+    assert manager.compaction_count("thread_long") >= 1
+    assert ctx["compactions"] == manager.compaction_count("thread_long")
+    assert "minh tâm" in _fold(str(ctx["summary"]))
+    assert [m["content"] for m in ctx["messages"]] == [
+        "Tin nhắn gần nhất thứ nhất.",
+        "Tin nhắn gần nhất thứ hai.",
+    ]
 
 
 def test_cross_session_recall(tmp_path: Path) -> None:
-    """TODO CP5: verify advanced remembers across sessions and baseline does not."""
+    cfg = make_config(tmp_path)
+    baseline = BaselineAgent(cfg, force_offline=True)
+    advanced = AdvancedAgent(cfg, force_offline=True)
 
-    raise NotImplementedError
+    intro = "Mình tên là Bảo Trâm. Mình đang sống ở Cần Thơ và làm data engineer."
+    baseline.reply("baotram", "session_1", intro)
+    advanced.reply("baotram", "session_1", intro)
+
+    question = "Mình tên gì, đang ở đâu và làm nghề gì?"
+    base_ans = _fold(baseline.reply("baotram", "session_2", question)["response"])
+    assert "bảo trâm" not in base_ans
+    assert "cần thơ" not in base_ans
+    assert baseline.memory_file_size("baotram") == 0
+
+    # Recreate AdvancedAgent from disk to verify persistence is not RAM-only.
+    reloaded = AdvancedAgent(cfg, force_offline=True)
+    adv_ans = _fold(reloaded.reply("baotram", "session_2", question)["response"])
+    assert "bảo trâm" in adv_ans
+    assert "cần thơ" in adv_ans
+    assert "data engineer" in adv_ans
+    assert reloaded.memory_file_size("baotram") > 0
 
 
 def test_compact_reduces_prompt_load_on_long_thread(tmp_path: Path) -> None:
-    """TODO CP5: compare prompt load of baseline vs advanced on a long thread."""
+    cfg = make_config(tmp_path)
+    baseline = BaselineAgent(cfg, force_offline=True)
+    advanced = AdvancedAgent(cfg, force_offline=True)
 
-    raise NotImplementedError
+    for turn_idx in range(24):
+        text = f"Lượt trao đổi kỹ thuật số {turn_idx} về tối ưu ngữ cảnh và bộ nhớ dài hạn. " * 8
+        baseline.reply("stress_user", "long_thread", text)
+        advanced.reply("stress_user", "long_thread", text)
+
+    assert advanced.compaction_count("long_thread") > 0
+    assert baseline.compaction_count("long_thread") == 0
+    assert 0 < advanced.prompt_token_usage("long_thread") < baseline.prompt_token_usage("long_thread")
+
+
+def test_out_of_dataset_correction_and_noise(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    agent = AdvancedAgent(cfg, force_offline=True)
+
+    agent.reply("khanh_linh", "t1", "Mình tên là Khánh Linh. Mình đang sống ở Cần Thơ và làm data analyst.")
+    agent.reply("khanh_linh", "t1", "Mình không còn ở Cần Thơ, giờ chuyển sang sống ở Vũng Tàu.")
+    agent.reply("khanh_linh", "t1", "Hải Phòng chỉ là nơi mình đi công tác, mình không sống ở đó.")
+    agent.reply("khanh_linh", "t1", "Designer chỉ là câu đùa, nghề hiện tại của mình chuyển sang data engineer.")
+    agent.reply("khanh_linh", "t2", "Mình có đang sống ở Cần Thơ không?")
+
+    reloaded = AdvancedAgent(cfg, force_offline=True)
+    ans = _fold(reloaded.reply("khanh_linh", "t3", "Hiện tại mình ở đâu và làm nghề gì?")["response"])
+    assert "vũng tàu" in ans
+    assert "data engineer" in ans
+    assert "cần thơ" not in ans
+    assert "hải phòng" not in ans
+    assert "data analyst" not in ans
+    assert "designer" not in ans
+
+
+def test_user_isolation_and_unsafe_path_rejected(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    agent = AdvancedAgent(cfg, force_offline=True)
+
+    agent.reply("u_alpha", "t1", "Mình tên là Quốc Anh. Mình đang sống ở Quy Nhơn.")
+    agent.reply("u_beta", "t1", "Mình tên là Thu Hà. Mình đang sống ở Đà Lạt.")
+
+    ans_alpha = _fold(agent.reply("u_alpha", "t2", "Mình tên gì và đang ở đâu?")["response"])
+    assert "quốc anh" in ans_alpha and "quy nhơn" in ans_alpha
+    assert "thu hà" not in ans_alpha and "đà lạt" not in ans_alpha
+
+    with pytest.raises(ValueError):
+        agent.profile_store.path_for("../escape")
+
+
+def test_benchmark_clean_state_repeatability(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    sample = [
+        {
+            "id": "mini-1",
+            "user_id": "tester",
+            "turns": [
+                "Mình tên là Hoàng Nam.",
+                "Mình đang sống ở Nha Trang và thích uống trà đào.",
+            ],
+            "recall_questions": [
+                {
+                    "question": "Mình tên gì và đang ở đâu?",
+                    "expected_contains": ["Hoàng Nam", "Nha Trang"],
+                }
+            ],
+        }
+    ]
+
+    cfg_run1 = replace(cfg, state_dir=tmp_path / "run1")
+    cfg_run2 = replace(cfg, state_dir=tmp_path / "run2")
+    row1 = benchmark.run_agent_benchmark("Advanced", AdvancedAgent(cfg_run1, force_offline=True), sample, cfg_run1)
+    row2 = benchmark.run_agent_benchmark("Advanced", AdvancedAgent(cfg_run2, force_offline=True), sample, cfg_run2)
+
+    assert row1 == row2
+    assert row1.recall_score == 1.0
+    assert row1.memory_growth_bytes > 0

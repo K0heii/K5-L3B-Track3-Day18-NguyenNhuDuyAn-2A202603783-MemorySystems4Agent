@@ -301,12 +301,12 @@ def _extract_profession(sentence: str) -> str | None:
     patterns = (
         r"nghề(?:\s+nghiệp)?(?:\s+(?:hiện\s+tại|mới))?(?:\s+của\s+(?:mình|tôi|em))?\s+"
         r"(?:thì\s+)?(?:vẫn\s+là|hiện\s+là|là)\s+([^,.;!?]+)",
-        r"(?:^|[,:;]\s*)nghề\s+(?!nghiệp\b|cũ\b|mới\b|gì\b)([^,.;!?]+)",
+        r"(?:giờ\s+)?(?:(?:mình|tôi|em)\s+)?(?:đã\s+)?chuyển\s+sang\s+(?:làm\s+)?"
+        r"(?!sống\b|ở\b)([^,.;!?]+)",
         r"(?:(?:mình|tôi|em)\s+)?(?:đang\s+làm|làm\s+nghề|làm)\s+"
         r"(?!việc\b|sạch\b|cái\b|bài\b|lại\b|gì\b|sao\b|được\b|tốt\b|đúng\b|sai\b|"
         r"như\b|cho\b|nó\b|người\b|nơi\b|quá\b|mất\b|đẹp\b|hỏng\b|xong\b|thêm\b|từ\b)([^,.;!?]+)",
-        r"(?:giờ\s+)?(?:(?:mình|tôi|em)\s+)?(?:đã\s+)?chuyển\s+sang\s+(?:làm\s+)?"
-        r"(?!sống\b|ở\b)([^,.;!?]+)",
+        r"(?:^|[,:;]\s*)nghề\s+(?!nghiệp\b|cũ\b|mới\b|gì\b|hiện\b|của\b|này\b|đó\b)([^,.;!?]+)",
     )
 
     extracted: str | None = None
