@@ -5,7 +5,7 @@
 - **Họ và tên:** Nguyễn Như Duy An
 - **MSSV:** `2A202603783`
 - **Link repo:** `https://github.com/K0heii/K5-L3B-Track3-Day18-NguyenNhuDuyAn-2A202603783-MemorySystems4Agent`
-- **Commit code đã chạy:** `a75a36a` (hoàn thiện CP1–CP4) và commit CP5 (test cá nhân, log kết quả và báo cáo)
+- **Commit code đã chạy:** `a75a36a` (CP1–CP4) và `d46cfd4` (CP5: test cá nhân, log kết quả và báo cáo)
 - **Môi trường:** Windows, Python `3.11.0`, môi trường ảo `.venv` cài bộ offline từ `lab/config/requirements.txt` (`python-dotenv==1.0.1`, `tabulate==0.9.0`, `pytest==8.4.2`).
 
 **Lệnh cài đặt và chạy kiểm chứng từ thư mục gốc repo (PowerShell):**
@@ -144,8 +144,9 @@ Số liệu dưới đây thu được từ `python lab/src/benchmark.py` (lưu 
 
 ---
 
-## Tài liệu tham khảo và khó khăn
+## AI, tài liệu tham khảo và khó khăn
 
+- **Công cụ AI và phần hỗ trợ:** có sử dụng trợ lý AI (Gemini trong IDE) để đối chiếu yêu cầu của `docs/contracts.md`, gợi ý cấu trúc triển khai CP1–CP5, phân tích các trường hợp đính chính/nhiễu tiếng Việt và rà soát lỗi biên khi chạy test.
+- **Tự kiểm chứng:** toàn bộ mã nguồn được đọc hiểu và kiểm tra độc lập bằng `check_frozen.py` (`39/39`), bộ autograder cố định (`27/27`), 7 test cá nhân có ca ngoài dataset (`7/7`), chạy lặp lại `benchmark.py` hai lần để xác nhận tính lặp lại và tự xuất log kết quả thật vào `lab/results/`.
 - **Nguồn tham khảo:** tài liệu hướng dẫn và hợp đồng trong repo (`docs/contracts.md`, `docs/student_guide.md`, `docs/RUBRIC.md`, `docs/SUBMISSION.md`), tài liệu chuẩn Python (`pathlib`, `re`, `unicodedata`, `tempfile`, `dataclasses`), `pytest`, `tabulate`.
-- **Hỗ trợ kỹ thuật & tự kiểm chứng:** có sử dụng công cụ hỗ trợ lập trình để rà soát kiến trúc, gợi ý xử lý các trường hợp đính chính/nhiễu tiếng Việt và kiểm tra định dạng bảng. Toàn bộ mã nguồn đã được tự đọc hiểu, kiểm thử lại bằng bộ autograder cố định (`27/27`), 7 test cá nhân tự viết (có case ngoài dataset), chạy `check_frozen.py` (`39/39`) và chạy lặp lại `benchmark.py` để tự xác nhận kết quả.
 - **Khó khăn gặp phải:** cân bằng giữa việc trích xuất đủ fact tiếng Việt tự nhiên (không hardcode theo dataset) và tránh lưu nhầm câu hỏi hoặc thông tin nhiễu; cùng với việc bảo đảm bản tóm tắt sau nhiều lần nén vừa đủ gọn để giảm prompt load rõ rệt ở Stress test vừa không làm rơi các fact quan trọng xuất hiện từ đầu hội thoại.
