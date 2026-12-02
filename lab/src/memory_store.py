@@ -238,9 +238,9 @@ def _extract_name(sentence: str) -> str | None:
     if re.search(r"\b(?:corgi|chó|mèo|thú\s+cưng|bé|con)\b.*\btên\b", sentence, re.IGNORECASE):
         return None
     patterns = (
-        r"(?:mình|tôi|em)\s+tên\s+(?:là\s+)?([A-ZÀ-Ỹ][\wÀ-ỹ]*(?:\s+[A-ZÀ-Ỹ][\wÀ-ỹ]*){0,3})",
-        r"tên\s+(?:của\s+)?(?:mình|tôi|em)\s+là\s+([A-ZÀ-Ỹ][\wÀ-ỹ]*(?:\s+[A-ZÀ-Ỹ][\wÀ-ỹ]*){0,3})",
-        r"(?:^|[,:;]\s*)tên\s+([A-ZÀ-Ỹ][\wÀ-ỹ]+(?:\s+[A-ZÀ-Ỹ][\wÀ-ỹ]+){0,3})(?=[,.;]|\s+(?:nghề|hiện|ở|và)\b|$)",
+        r"(?i:mình|tôi|em)\s+(?i:tên)\s+(?:(?i:là)\s+)?([A-ZÀ-Ỹ][\wÀ-ỹ]*(?:\s+[A-ZÀ-Ỹ][\wÀ-ỹ]*){0,3})",
+        r"(?i:tên)\s+(?:(?i:của)\s+)?(?i:mình|tôi|em)\s+(?i:là)\s+([A-ZÀ-Ỹ][\wÀ-ỹ]*(?:\s+[A-ZÀ-Ỹ][\wÀ-ỹ]*){0,3})",
+        r"(?:^|[,:;]\s*)(?i:tên)\s+([A-ZÀ-Ỹ][\wÀ-ỹ]+(?:\s+[A-ZÀ-Ỹ][\wÀ-ỹ]+){0,3})(?=[,.;]|\s+(?i:nghề|hiện|ở|và)\b|$)",
     )
     for pattern in patterns:
         match = re.search(pattern, sentence)
@@ -282,7 +282,7 @@ def _extract_location(sentence: str) -> str | None:
 
         # Fallback for locations outside KNOWN_LOCATIONS with strong residence phrasing
         fallback = re.search(
-            r"(?:đang\s+sống\s+ở|chuyển\s+sang\s+sống\s+ở|sống\s+ở|nơi\s+ở\s+hiện\s+tại\s+là)\s+"
+            r"(?i:đang\s+sống\s+ở|chuyển\s+sang\s+sống\s+ở|sống\s+ở|nơi\s+ở\s+hiện\s+tại\s+là)\s+"
             r"([A-ZÀ-Ỹ][\wÀ-ỹ]*(?:\s+[A-ZÀ-Ỹ][\wÀ-ỹ]*){0,3})",
             clause,
         )
