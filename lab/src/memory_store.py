@@ -73,6 +73,33 @@ _STYLE_KEYWORDS = (
 
 _CLAUSE_SPLIT = re.compile(r"\s*[,;]\s*|\s+(?=(?:nhưng|chứ|dù|mặc dù)\b)", re.IGNORECASE)
 
+_UNCERTAINTY_CUES = re.compile(
+    r"(?:\b(?:có\s+thể\s+(?:mình|tôi|em)\s+sẽ|có\s+lẽ|chắc\s+là|hình\s+như|nghe\s+nói|"
+    r"đang\s+tính|dự\s+định|tính\s+chuyển|chưa\s+chắc|tạm\s+đoán|phỏng\s+đoán)\b)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class MemoryDecayPolicy:
+    """Controlled decay parameters for aging out stale profile facts."""
+
+    half_life_turns: float = 10.0
+    min_strength: float = 0.35
+    reinforce_boost: float = 0.5
+
+
+@dataclass
+class FactTrace:
+    last_seen_turn: int
+    confidence: float = 0.95
+    hits: int = 1
+
+    def strength_at(self, current_turn: int, policy: MemoryDecayPolicy) -> float:
+        age = max(0, current_turn - self.last_seen_turn)
+        effective_half_life = max(1.0, policy.half_life_turns * (1.0 + policy.reinforce_boost * (self.hits - 1)))
+        return self.confidence * (0.5 ** (age / effective_half_life))
+
 
 def _norm_fold(text: str) -> str:
     return normalize_text(text).casefold()
@@ -172,6 +199,31 @@ class UserProfileStore:
                 facts[key] = value
         content = format_profile_markdown(user_id, facts)
         return self.write_text(user_id, content)
+
+    def prune_stale_facts(
+        self,
+        user_id: str,
+        traces: dict[str, FactTrace],
+        current_turn: int,
+        policy: MemoryDecayPolicy,
+    ) -> list[str]:
+        """Remove facts whose decayed strength falls below `policy.min_strength`."""
+
+        facts = self.read_facts(user_id)
+        if not facts:
+            return []
+        pruned: list[str] = []
+        for key in list(facts.keys()):
+            trace = traces.get(key)
+            if trace is None:
+                continue
+            if trace.strength_at(current_turn, policy) < policy.min_strength:
+                facts.pop(key, None)
+                traces.pop(key, None)
+                pruned.append(key)
+        if pruned:
+            self.write_text(user_id, format_profile_markdown(user_id, facts))
+        return pruned
 
 
 def format_profile_markdown(user_id: str, facts: dict[str, str]) -> str:
@@ -436,58 +488,75 @@ def _extract_pet(sentence: str) -> str | None:
     return None
 
 
-def extract_profile_updates(message: str) -> dict[str, str]:
-    """Convert raw user text into stable profile facts, ignoring questions and noise."""
+def _sentence_confidence(sentence: str) -> float:
+    if _UNCERTAINTY_CUES.search(sentence):
+        return 0.45
+    return 0.95
+
+
+def extract_profile_updates_with_confidence(message: str) -> dict[str, tuple[str, float]]:
+    """Extract candidate profile facts paired with a confidence score in [0, 1]."""
 
     if not message or not message.strip():
         return {}
 
-    updates: dict[str, str] = {}
+    scored: dict[str, tuple[str, float]] = {}
+
+    def _record(key: str, value: str, conf: float, merge_list: bool = False) -> None:
+        if key in scored:
+            prev_val, prev_conf = scored[key]
+            if merge_list:
+                scored[key] = (_merge_list_field(prev_val, value), max(prev_conf, conf))
+            elif conf >= prev_conf:
+                scored[key] = (value, conf)
+        else:
+            scored[key] = (value, conf)
+
     for sentence in split_sentences(message):
         if _is_question_sentence(sentence):
             continue
+        conf = _sentence_confidence(sentence)
 
         name = _extract_name(sentence)
         if name:
-            updates["name"] = name
+            _record("name", name, conf)
 
         location = _extract_location(sentence)
         if location:
-            updates["location"] = location
+            _record("location", location, conf)
 
         profession = _extract_profession(sentence)
         if profession:
-            updates["profession"] = profession
+            _record("profession", profession, conf)
 
         style = _extract_response_style(sentence)
         if style:
-            updates["response_style"] = (
-                _merge_list_field(updates["response_style"], style)
-                if "response_style" in updates
-                else style
-            )
+            _record("response_style", style, conf, merge_list=True)
 
         interests = _extract_interests(sentence)
         if interests:
-            updates["interests"] = (
-                _merge_list_field(updates["interests"], interests)
-                if "interests" in updates
-                else interests
-            )
+            _record("interests", interests, conf, merge_list=True)
 
         drink = _extract_favorite_drink(sentence)
         if drink:
-            updates["favorite_drink"] = drink
+            _record("favorite_drink", drink, conf)
 
         food = _extract_favorite_food(sentence)
         if food:
-            updates["favorite_food"] = food
+            _record("favorite_food", food, conf)
 
         pet = _extract_pet(sentence)
         if pet:
-            updates["pet"] = pet
+            _record("pet", pet, conf)
 
-    return updates
+    return scored
+
+
+def extract_profile_updates(message: str, min_confidence: float = 0.0) -> dict[str, str]:
+    """Convert raw user text into stable profile facts, ignoring questions and noise."""
+
+    scored = extract_profile_updates_with_confidence(message)
+    return {key: value for key, (value, conf) in scored.items() if conf >= min_confidence}
 
 
 def _shorten(text: str, max_chars: int = 96) -> str:

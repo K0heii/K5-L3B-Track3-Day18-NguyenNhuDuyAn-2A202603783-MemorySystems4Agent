@@ -1,0 +1,8 @@
+﻿## Bonus B3 ù Offline vs Live Comparison (provider=openrouter, model=openai/gpt-4o-mini, api_key=REDACTED)
+
+| Agent              |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|--------------------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline (offline) |                 170 |                       200 |                   0.00 |               1.50 |                       0 |             0 |
+| Advanced (offline) |                 165 |                       425 |                   0.50 |               3.25 |                     287 |             0 |
+| Baseline (live)    |                 215 |                       609 |                   0.00 |               1.75 |                       0 |             0 |
+| Advanced (live)    |                 202 |                      1007 |                   1.00 |               5.00 |                     287 |             0 |

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import argparse
 import json
 from pathlib import Path
 import tempfile
@@ -159,8 +160,66 @@ def _run_suite(title: str, dataset_path: Path, base_config) -> str:
     return f"{header}\n\n{format_rows(rows)}"
 
 
+def _run_live_demo(base_config) -> str:
+    if not base_config.live_mode:
+        raise RuntimeError(
+            "Live mode chưa bật. Đặt LLM_PROVIDER=openrouter, LLM_MODEL=..., "
+            "OPENROUTER_API_KEY=... và bỏ LAB_FORCE_OFFLINE."
+        )
+
+    mini_suite = [
+        {
+            "id": "live-demo-01",
+            "user_id": "demo_user",
+            "turns": [
+                "Chào bạn, mình tên là Minh Anh, hiện ở Đà Nẵng và làm backend engineer.",
+                "Mình đính chính nhé: mình không còn ở Đà Nẵng, giờ chuyển sang sống ở Huế và làm MLOps engineer.",
+                "Hà Nội chỉ là nơi đi họp, mình không sống ở đó. Mình thích trả lời ngắn gọn và thích uống cà phê sữa đá.",
+            ],
+            "recall_questions": [
+                {
+                    "question": "Sang phiên mới rồi, nhắc lại tên, nơi ở hiện tại và nghề nghiệp hiện tại của mình.",
+                    "expected_contains": ["Minh Anh", "Huế", "MLOps engineer"],
+                },
+                {
+                    "question": "Đồ uống yêu thích của mình là gì?",
+                    "expected_contains": ["cà phê sữa đá"],
+                },
+            ],
+        }
+    ]
+
+    with tempfile.TemporaryDirectory(prefix="day18_live_") as tmp_dir:
+        cfg_off = replace(base_config, state_dir=Path(tmp_dir) / "offline")
+        cfg_live = replace(base_config, state_dir=Path(tmp_dir) / "live")
+        rows = [
+            run_agent_benchmark("Baseline (offline)", BaselineAgent(cfg_off, force_offline=True), mini_suite, cfg_off),
+            run_agent_benchmark("Advanced (offline)", AdvancedAgent(cfg_off, force_offline=True), mini_suite, cfg_off),
+            run_agent_benchmark("Baseline (live)", BaselineAgent(cfg_live, force_offline=False), mini_suite, cfg_live),
+            run_agent_benchmark("Advanced (live)", AdvancedAgent(cfg_live, force_offline=False), mini_suite, cfg_live),
+        ]
+
+    header = (
+        f"## Bonus B3 — Offline vs Live Comparison "
+        f"(provider={base_config.model.provider}, model={base_config.model.model_name}, api_key=REDACTED)"
+    )
+    return f"{header}\n\n{format_rows(rows)}"
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Day18 Memory Systems Benchmark")
+    parser.add_argument(
+        "--live-demo",
+        action="store_true",
+        help="Run optional Bonus B3 offline-vs-live comparison (requires live provider credentials).",
+    )
+    args = parser.parse_args()
+
     config = load_config(Path(__file__).resolve().parents[2])
+    if args.live_demo:
+        print(_run_live_demo(config))
+        return
+
     suites = (
         ("Standard Benchmark", config.data_dir / "conversations.json"),
         ("Long-Context Stress Benchmark", config.data_dir / "advanced_long_context.json"),

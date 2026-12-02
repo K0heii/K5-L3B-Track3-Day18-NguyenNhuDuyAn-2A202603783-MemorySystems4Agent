@@ -10,7 +10,12 @@ from agent_advanced import AdvancedAgent
 from agent_baseline import BaselineAgent
 import benchmark
 from config import load_config
-from memory_store import CompactMemoryManager, UserProfileStore
+from memory_store import (
+    CompactMemoryManager,
+    MemoryDecayPolicy,
+    UserProfileStore,
+    extract_profile_updates_with_confidence,
+)
 
 
 def _fold(text: str) -> str:
@@ -176,3 +181,99 @@ def test_benchmark_clean_state_repeatability(tmp_path: Path) -> None:
     assert row1 == row2
     assert row1.recall_score == 1.0
     assert row1.memory_growth_bytes > 0
+
+
+def test_bonus_b1_confidence_threshold_filters_uncertain_facts(tmp_path: Path) -> None:
+    uncertain_msg = "Có thể mình sẽ chuyển sang sống ở Đà Lạt, nhưng chưa chắc."
+    direct_msg = "Mình đang sống ở Huế."
+
+    scored_low = extract_profile_updates_with_confidence(uncertain_msg)
+    scored_high = extract_profile_updates_with_confidence(direct_msg)
+    assert scored_low["location"][1] < 0.7 < scored_high["location"][1]
+
+    # Strict default threshold (0.7) keeps confirmed fact and blocks uncertain guess.
+    strict_cfg = replace(make_config(tmp_path / "strict"), confidence_threshold=0.7)
+    strict_agent = AdvancedAgent(strict_cfg, force_offline=True)
+    strict_agent.reply("u1", "t1", direct_msg)
+    strict_agent.reply("u1", "t1", uncertain_msg)
+    strict_ans = _fold(strict_agent.reply("u1", "t2", "Hiện tại mình đang ở đâu?")["response"])
+    assert "huế" in strict_ans and "đà lạt" not in strict_ans
+
+    # Permissive threshold (0.3) allows the low-confidence guess to overwrite location.
+    loose_cfg = replace(make_config(tmp_path / "loose"), confidence_threshold=0.3)
+    loose_agent = AdvancedAgent(loose_cfg, force_offline=True)
+    loose_agent.reply("u1", "t1", direct_msg)
+    loose_agent.reply("u1", "t1", uncertain_msg)
+    loose_ans = _fold(loose_agent.reply("u1", "t2", "Hiện tại mình đang ở đâu?")["response"])
+    assert "đà lạt" in loose_ans
+
+
+def test_bonus_b2_controlled_memory_decay(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    policy = MemoryDecayPolicy(half_life_turns=3.0, min_strength=0.35, reinforce_boost=0.8)
+    agent = AdvancedAgent(cfg, force_offline=True, decay_policy=policy)
+
+    # Turn 1: store two facts (name + favorite_food)
+    agent.reply("u_decay", "t1", "Mình tên là Minh Quân. Món ăn yêu thích là bún bò.")
+
+    # Turns 2..7: keep reinforcing location/name, never re-mention favorite_food
+    for i in range(6):
+        if i % 2 == 0:
+            agent.reply("u_decay", "t1", "Mình tên là Minh Quân, hôm nay vẫn làm dự án.")
+        else:
+            agent.reply("u_decay", "t1", f"Trao đổi công việc bình thường lượt {i}.")
+
+    facts_after = agent.profile_store.read_facts("u_decay")
+    assert "name" in facts_after
+    # Unreinforced fact decayed away -> demonstrates both cleanup and risk of forgetting valid facts.
+    assert "favorite_food" not in facts_after
+    ans = _fold(agent.reply("u_decay", "t2", "Mình tên gì và món ăn yêu thích là gì?")["response"])
+    assert "minh quân" in ans
+    assert "bún bò" not in ans
+
+
+def test_bonus_b3_live_mode_routing_and_usage_with_stub_model(tmp_path: Path, monkeypatch) -> None:
+    import sys
+    import types
+
+    class _FakeMsg:
+        def __init__(self, content: str, usage_metadata: dict | None = None):
+            self.content = content
+            self.usage_metadata = usage_metadata or {}
+
+    fake_lc = types.ModuleType("langchain_core.messages")
+    fake_lc.SystemMessage = _FakeMsg
+    fake_lc.HumanMessage = _FakeMsg
+    fake_lc.AIMessage = _FakeMsg
+    monkeypatch.setitem(sys.modules, "langchain_core.messages", fake_lc)
+
+    class _StubModel:
+        def __init__(self):
+            self.seen_prompts: list[list[str]] = []
+
+        def invoke(self, messages):
+            self.seen_prompts.append([m.content for m in messages])
+            joined = " ".join(m.content for m in messages)
+            if "Huế" in joined:
+                return _FakeMsg("Bạn đang ở Huế.", {"input_tokens": 42})
+            return _FakeMsg("Mình chưa có thông tin đó.", {"input_tokens": 18})
+
+    stub = _StubModel()
+    cfg = replace(make_config(tmp_path), live_mode=True)
+    monkeypatch.setattr("agent_advanced.build_chat_model", lambda _cfg: stub)
+    monkeypatch.setattr("agent_baseline.build_chat_model", lambda _cfg: stub)
+
+    base = BaselineAgent(cfg, force_offline=False)
+    adv = AdvancedAgent(cfg, force_offline=False)
+
+    base.reply("u_live", "t1", "Mình đang sống ở Huế.")
+    adv.reply("u_live", "t1", "Mình đang sống ở Huế.")
+
+    base_res = base.reply("u_live", "t2", "Mình đang ở đâu?")
+    adv_res = adv.reply("u_live", "t2", "Mình đang ở đâu?")
+
+    assert base_res["mode"] == "live" and adv_res["mode"] == "live"
+    assert "huế" not in _fold(base_res["response"])
+    assert "huế" in _fold(adv_res["response"])
+    assert adv.prompt_token_usage("t2") == 42
+    assert base.prompt_token_usage("t2") == 18

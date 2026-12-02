@@ -6,7 +6,7 @@ from typing import Any
 
 from config import LabConfig, load_config
 from memory_store import PROFILE_FIELDS, estimate_tokens, extract_profile_updates
-from model_provider import build_chat_model
+from model_provider import build_chat_model, input_tokens_from_usage, message_text
 from vi_text import normalize_text
 
 _RECALL_FIELD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -65,15 +65,16 @@ class BaselineAgent:
         self.force_offline = force_offline
         self.sessions: dict[str, SessionState] = {}
 
-        # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
-        # if not force_offline and self.config.live_mode:
-        #     self.langchain_agent = self._maybe_build_langchain_agent()
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            self.langchain_agent = self._maybe_build_langchain_agent()
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        """Return deterministic offline response and update per-thread token accounting."""
+        """Return response and update per-thread token accounting."""
 
         _ = user_id  # Baseline intentionally does not persist or share memory by user_id.
+        if self.langchain_agent is not None:
+            return self._reply_live(thread_id, message)
         return self._reply_offline(thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
@@ -128,7 +129,45 @@ class BaselineAgent:
             return "Mình chưa có thông tin này trong phiên hội thoại hiện tại."
         return "Mình đã ghi nhận nội dung bạn chia sẻ trong phiên này."
 
-    def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline."""
+    def _reply_live(self, thread_id: str, message: str) -> dict[str, Any]:
+        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-        raise NotImplementedError
+        session = self.sessions.setdefault(thread_id, SessionState())
+        session.messages.append({"role": "user", "content": message})
+
+        lc_messages = [
+            SystemMessage(
+                content=(
+                    "Bạn là trợ lý hội thoại tiếng Việt ngắn gọn. "
+                    "Chỉ dùng thông tin có trong phiên trò chuyện hiện tại; nếu người dùng hỏi "
+                    "thông tin chưa được nhắc trong phiên này, hãy nói rõ là bạn chưa có thông tin."
+                )
+            )
+        ]
+        for item in session.messages:
+            if item["role"] == "user":
+                lc_messages.append(HumanMessage(content=item["content"]))
+            else:
+                lc_messages.append(AIMessage(content=item["content"]))
+
+        ai_msg = self.langchain_agent.invoke(lc_messages)
+        response_text = message_text(ai_msg).strip() or "Mình chưa có phản hồi."
+        session.messages.append({"role": "assistant", "content": response_text})
+
+        usage_prompt = input_tokens_from_usage([ai_msg])
+        turn_prompt_tokens = (
+            usage_prompt
+            if usage_prompt is not None
+            else sum(estimate_tokens(m["content"]) for m in session.messages[:-1])
+        )
+        session.prompt_tokens_processed += turn_prompt_tokens
+        session.token_usage += estimate_tokens(message) + estimate_tokens(response_text)
+
+        return {
+            "response": response_text,
+            "prompt_tokens": turn_prompt_tokens,
+            "mode": "live",
+        }
+
+    def _maybe_build_langchain_agent(self):
+        return build_chat_model(self.config.model)

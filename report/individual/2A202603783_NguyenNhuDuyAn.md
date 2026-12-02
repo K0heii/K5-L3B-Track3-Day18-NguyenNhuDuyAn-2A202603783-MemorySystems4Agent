@@ -109,11 +109,12 @@ Số liệu dưới đây thu được từ `python lab/src/benchmark.py` (lưu 
 
 ### 2. Test cá nhân và lỗi đã phát hiện
 
-- Bộ test trong `lab/tests/student/test_agents.py` gồm 4 test cốt lõi (`test_user_markdown_read_write_edit`, `test_compact_trigger`, `test_cross_session_recall`, `test_compact_reduces_prompt_load_on_long_thread`) và 3 test bổ sung ngoài dataset:
+- Bộ test trong `lab/tests/student/test_agents.py` gồm 4 test cốt lõi (`test_user_markdown_read_write_edit`, `test_compact_trigger`, `test_cross_session_recall`, `test_compact_reduces_prompt_load_on_long_thread`), 3 test bổ sung ngoài dataset và 3 test đối chứng Bonus B1–B3:
   - `test_out_of_dataset_correction_and_noise`: dùng nhân vật, thành phố (`Cần Thơ → Vũng Tàu`, nhiễu `Hải Phòng` công tác) và nghề mới (`data analyst → data engineer`, đùa `designer`) hoàn toàn ngoài dataset.
   - `test_user_isolation_and_unsafe_path_rejected`: xác nhận tách biệt dữ liệu giữa hai user và chặn đường dẫn `../escape`.
   - `test_benchmark_clean_state_repeatability`: xác nhận hai lần chạy benchmark trên state sạch cho ra `BenchmarkRow` giống nhau.
-- Bằng chứng chạy thật lưu tại [pytest-core.txt](../../lab/results/pytest-core.txt) (`27 passed`) và [pytest-student.txt](../../lab/results/pytest-student.txt) (`7 passed`); toàn suite `python lab/tools/test_lab.py -q` đạt `54 passed`.
+  - `test_bonus_b1_confidence_threshold_filters_uncertain_facts`, `test_bonus_b2_controlled_memory_decay`, `test_bonus_b3_live_mode_routing_and_usage_with_stub_model`: kiểm chứng trực tiếp ba phần mở rộng B1–B3 hoàn toàn offline.
+- Bằng chứng chạy thật lưu tại [pytest-core.txt](../../lab/results/pytest-core.txt) (`27 passed`) và [pytest-student.txt](../../lab/results/pytest-student.txt) (`10 passed`); toàn suite `python lab/tools/test_lab.py -q` đạt `57 passed`.
 - **Lỗi thực tế phát hiện và cách sửa:**
   1. *Lỗi hoa/thường đại từ đầu câu trong `_extract_name` (`lab/src/memory_store.py`):* khi chạy CP2, `test_baseline_same_thread_and_fresh_thread` bị fail với câu `"Mình tên là Lan Anh."` vì mẫu regex `(?:mình|tôi|em)` chưa bật phân biệt hoa/thường cho chữ `"Mình"` đầu câu. Đã sửa bằng inline flag `(?i:...)` cho phần tiền tố trong khi giữ phân biệt hoa cho tên riêng, sau đó `cp1 or cp2` pass `13/13`.
   2. *Lỗi ưu tiên mẫu trong `_extract_profession` (`lab/src/memory_store.py`):* khi chạy test ngoài dataset `test_out_of_dataset_correction_and_noise`, câu `"nghề hiện tại của mình chuyển sang data engineer"` bị nhánh bắt gọn `nghề <X>` khớp trước nhánh `chuyển sang`, trích nhầm thành `"hiện"`. Đã đưa nhánh `chuyển sang` lên trước và loại trừ các từ chủ ngữ (`hiện`, `của`, `này`, `đó`) khỏi nhánh `nghề <X>`, sau đó toàn bộ `54/54` test pass và benchmark giữ nguyên kết quả.
@@ -122,8 +123,32 @@ Số liệu dưới đây thu được từ `python lab/src/benchmark.py` (lưu 
 
 ## Bonus và tự đánh giá
 
-- **Phần Bonus:** không thực hiện (`0/10`), toàn bộ bài làm tập trung vào 100 điểm bắt buộc chạy offline.
-- **Tự đánh giá theo rubric (`docs/RUBRIC.md`):**
+### 1. Các phần Bonus đã triển khai (+10 điểm riêng)
+
+- **B1 — Confidence threshold có tác dụng (+3đ):**
+  - Triển khai `extract_profile_updates_with_confidence` trong `lab/src/memory_store.py` (chấm `0.95` cho câu khẳng định trực tiếp, `0.45` cho câu phỏng đoán/do dự như `"có thể mình sẽ..."`, `"chưa chắc"`, `"nghe nói"`, `"đang tính"`) và nối trực tiếp với `config.confidence_threshold` (mặc định `0.7`) trong `AdvancedAgent._update_memory_with_policy`.
+  - **Đối chứng trước/sau (`test_bonus_b1_confidence_threshold_filters_uncertain_facts`):** với câu `"Có thể mình sẽ chuyển sang sống ở Đà Lạt, nhưng chưa chắc."`, khi đặt `confidence_threshold=0.7` fact suy đoán bị chặn và nơi ở hiện tại `Huế` được giữ nguyên; khi hạ xuống `0.3` câu phỏng đoán ghi đè thành `Đà Lạt`. Phần core không bị ảnh hưởng vì câu khẳng định trong dataset đều có độ tin cậy `0.95 >= 0.7`.
+- **B2 — Memory decay có kiểm soát (+3đ):**
+  - Triển khai `MemoryDecayPolicy`, `FactTrace` và `UserProfileStore.prune_stale_facts` (`lab/src/memory_store.py`), kích hoạt tùy chọn qua tham số `decay_policy` của `AdvancedAgent` (mặc định `None` để không ảnh hưởng core).
+  - Cơ chế: mỗi fact có độ bền giảm theo hàm mũ `strength = confidence * 0.5 ** (age / effective_half_life)`, trong đó `effective_half_life` tăng thêm theo số lần được nhắc lại (`reinforce_boost`). Fact có `strength < min_strength` bị loại khỏi `User.md`.
+  - **Tác động lên recall & rủi ro (`test_bonus_b2_controlled_memory_decay`):** với `half_life_turns=3.0`, fact `name` được nhắc lại định kỳ tiếp tục tồn tại và recall đúng, còn `favorite_food` không được nhắc lại qua 6 lượt bị decay xóa khỏi `User.md` và không còn recall được. Rủi ro thực tế: nếu đặt `half_life` quá ngắn, hệ thống có thể **quên mất các fact ổn định vẫn còn đúng** (như tên, sở thích, dị ứng) chỉ vì người dùng không nhắc lại thường xuyên; thực tế nên áp dụng decay nhẹ hoặc tách nhóm fact bất biến (identity) khỏi fact tạm thời.
+- **B3 — Live mode với OpenRouter (+4đ):**
+  - Triển khai `_maybe_build_langchain_agent` (dùng `build_chat_model(self.config.model)` từ `lab/src/model_provider.py`, import lazy nên core offline không cần SDK live) và `_reply_live` trong cả `BaselineAgent` và `AdvancedAgent`, lấy `input_tokens` thực từ `input_tokens_from_usage` (fallback về `estimate_tokens`).
+  - Bổ sung cờ `python lab/src/benchmark.py --live-demo` để chạy đối chứng Offline vs Live trên cùng kịch bản đính chính/nhiễu (tự ẩn API key với `api_key=REDACTED`).
+  - Log chạy thật với OpenRouter (`openai/gpt-4o-mini`, đã loại sạch secret) lưu tại [bonus-live-openrouter.txt](../../lab/results/bonus-live-openrouter.txt):
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline (offline) | 170 | 200 | 0.00 | 1.50 | 0 | 0 |
+| Advanced (offline) | 165 | 425 | 0.50 | 3.25 | 287 | 0 |
+| Baseline (live) | 215 | 609 | 0.00 | 1.75 | 0 | 0 |
+| Advanced (live) | 202 | 1007 | 1.00 | 5.00 | 287 | 0 |
+
+  - **So sánh Offline vs Live, chi phí & rủi ro:**
+    - *Phát hiện đáng chú ý từ số liệu thật:* cả `Advanced (offline)` và `Advanced (live)` đều tạo ra cùng một `User.md` (`287 bytes`), trong đó cụm `"thích uống cà phê sữa đá"` nằm ở mục `Mối quan tâm kỹ thuật` thay vì `Đồ uống yêu thích`. Ở chế độ offline, agent tra cứu cứng theo field nên bỏ lỡ câu hỏi về đồ uống (`recall = 0.50`); còn ở chế độ live, LLM (`openai/gpt-4o-mini`) đọc toàn bộ `User.md` và hiểu ngữ nghĩa để trả lời chính xác (`recall = 1.00`, `quality = 5.00`).
+    - *Đánh đổi chi phí & rủi ro:* Offline xác định 100%, miễn phí, chạy dưới 1 giây, phù hợp kiểm thử hồi quy; còn Live tiêu tốn nhiều prompt tokens hơn (`1007` input tokens thật từ provider so với `425` ước lượng offline do kèm system prompt và tokenizer thực), phát sinh chi phí API, có độ trễ mạng/rate-limit và câu trả lời có thể dao động giữa các lần gọi. Không gửi dữ liệu cá nhân thật và không commit `.env`/API key lên Git.
+
+### 2. Tự đánh giá theo rubric (`docs/RUBRIC.md`)
 
 | Tiêu chí | Nội dung | Tự chấm | Ghi chú |
 |---|---|---:|---|
@@ -135,10 +160,13 @@ Số liệu dưới đây thu được từ `python lab/src/benchmark.py` (lưu 
 | C6 | Correction, nhiễu, tách user | 10/10 | Ghi đè fact cũ, lọc câu hỏi/đi họp/câu đùa, pass cả test ngoài dataset |
 | C7 | Định nghĩa 6 chỉ số | 10/10 | Đủ 6 cột, chuẩn hóa NFC/casefold, ghi rõ công thức quality và giới hạn |
 | C8 | Giao thức benchmark | 10/10 | Recall ngay sau từng conv bằng thread mới riêng, state tạm sạch, lặp lại 100% |
-| C9 | Test cá nhân | 5/5 | 4 test cốt lõi + 3 test ngoài dataset có assertion chặt |
+| C9 | Test cá nhân | 5/5 | 4 test cốt lõi + 3 test ngoài dataset + 3 test bonus có assertion chặt |
 | C10 | Báo cáo và bằng chứng | 10/10 | Đầy đủ phân tích, log thật, đúng quy cách nộp bài |
 | **Tổng bắt buộc** | | **100/100** | |
-| **Bonus (B1–B3)** | Không thực hiện | **0/10** | |
+| B1 | Confidence threshold có tác dụng | +3/3 | Chặn câu phỏng đoán ở `0.7`, cho qua ở `0.3`, có test đối chứng |
+| B2 | Memory decay có kiểm soát | +3/3 | Decay xác định theo lượt & reinforcement, nêu rõ rủi ro quên fact đúng |
+| B3 | Live mode (OpenRouter) | +4/4 | Dùng `model_provider.py` lazy import, đối chứng offline/live, log đã bỏ secret |
+| **Tổng Bonus** | | **+10/10** | Ghi riêng, không thay thế phần bắt buộc |
 
 - **Hạn chế còn lại:** bộ trích xuất fact dựa trên rule/regex tiếng Việt nên có thể bỏ sót hoặc nhận diện chưa tối ưu các cách diễn đạt ẩn ý, câu ghép phức tạp hoặc từ đồng nghĩa nằm ngoài mẫu đã xây dựng; chưa có phép đo với LLM thật.
 

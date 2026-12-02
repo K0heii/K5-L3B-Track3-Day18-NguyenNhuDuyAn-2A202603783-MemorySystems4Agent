@@ -8,11 +8,14 @@ from config import LabConfig, load_config
 from memory_store import (
     PROFILE_FIELDS,
     CompactMemoryManager,
+    FactTrace,
+    MemoryDecayPolicy,
     UserProfileStore,
     estimate_tokens,
     extract_profile_updates,
+    extract_profile_updates_with_confidence,
 )
-from model_provider import build_chat_model
+from model_provider import build_chat_model, input_tokens_from_usage, message_text
 from vi_text import normalize_text
 
 _FIELD_QUERY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -53,9 +56,15 @@ class AgentContext:
 class AdvancedAgent:
     """Agent B: within-session memory + persistent User.md + compact memory."""
 
-    def __init__(self, config: LabConfig | None = None, force_offline: bool = False) -> None:
+    def __init__(
+        self,
+        config: LabConfig | None = None,
+        force_offline: bool = False,
+        decay_policy: MemoryDecayPolicy | None = None,
+    ) -> None:
         self.config = config or load_config()
         self.force_offline = force_offline
+        self.decay_policy = decay_policy
         self.profile_store = UserProfileStore(self.config.state_dir / "profiles")
         self.compact_memory = CompactMemoryManager(
             threshold_tokens=self.config.compact_threshold_tokens,
@@ -63,9 +72,16 @@ class AdvancedAgent:
         )
         self.thread_tokens: dict[str, int] = {}
         self.thread_prompt_tokens: dict[str, int] = {}
+        self.user_turns: dict[str, int] = {}
+        self.fact_traces: dict[str, dict[str, FactTrace]] = {}
+        self.last_pruned_facts: dict[str, list[str]] = {}
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            self.langchain_agent = self._maybe_build_langchain_agent()
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
+        if self.langchain_agent is not None:
+            return self._reply_live(user_id, thread_id, message)
         return self._reply_offline(user_id, thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
@@ -80,10 +96,37 @@ class AdvancedAgent:
     def compaction_count(self, thread_id: str) -> int:
         return self.compact_memory.compaction_count(thread_id)
 
+    def _update_memory_with_policy(self, user_id: str, message: str) -> dict[str, str]:
+        turn = self.user_turns.get(user_id, 0) + 1
+        self.user_turns[user_id] = turn
+
+        scored = extract_profile_updates_with_confidence(message)
+        accepted = {
+            k: v
+            for k, (v, conf) in scored.items()
+            if conf >= self.config.confidence_threshold
+        }
+        if accepted:
+            self.profile_store.upsert_facts(user_id, accepted)
+            if self.decay_policy is not None:
+                traces = self.fact_traces.setdefault(user_id, {})
+                for key in accepted:
+                    conf = scored[key][1]
+                    if key in traces:
+                        traces[key].last_seen_turn = turn
+                        traces[key].confidence = max(traces[key].confidence, conf)
+                        traces[key].hits += 1
+                    else:
+                        traces[key] = FactTrace(last_seen_turn=turn, confidence=conf, hits=1)
+
+        if self.decay_policy is not None:
+            traces = self.fact_traces.setdefault(user_id, {})
+            pruned = self.profile_store.prune_stale_facts(user_id, traces, turn, self.decay_policy)
+            self.last_pruned_facts[user_id] = pruned
+        return accepted
+
     def _reply_offline(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        updates = extract_profile_updates(message)
-        if updates:
-            self.profile_store.upsert_facts(user_id, updates)
+        accepted = self._update_memory_with_policy(user_id, message)
 
         self.compact_memory.append(thread_id, "user", message)
 
@@ -92,7 +135,7 @@ class AdvancedAgent:
             self.thread_prompt_tokens.get(thread_id, 0) + turn_prompt_tokens
         )
 
-        response_text = self._offline_response(user_id, thread_id, message)
+        response_text = self._offline_response(user_id, thread_id, message, accepted=accepted)
         self.compact_memory.append(thread_id, "assistant", response_text)
 
         turn_tokens = estimate_tokens(message) + estimate_tokens(response_text)
@@ -122,7 +165,13 @@ class AdvancedAgent:
         raw = self.profile_store.read_text(user_id)
         return extract_profile_updates(raw) if raw.strip() else {}
 
-    def _offline_response(self, user_id: str, thread_id: str, message: str) -> str:
+    def _offline_response(
+        self,
+        user_id: str,
+        thread_id: str,
+        message: str,
+        accepted: dict[str, str] | None = None,
+    ) -> str:
         normalized = normalize_text(message)
         facts = self._load_user_facts(user_id)
 
@@ -140,9 +189,64 @@ class AdvancedAgent:
                 return "; ".join(items) + "."
             return "Mình chưa có thông tin đó trong hồ sơ của bạn."
 
-        if extract_profile_updates(normalized):
+        if accepted if accepted is not None else extract_profile_updates(
+            normalized, min_confidence=self.config.confidence_threshold
+        ):
             return "Mình đã cập nhật thông tin vào hồ sơ của bạn."
         return "Mình đã ghi nhận nội dung trong phiên hiện tại."
 
+    def _reply_live(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
+        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+        self._update_memory_with_policy(user_id, message)
+        self.compact_memory.append(thread_id, "user", message)
+
+        profile_text = self.profile_store.read_text(user_id).strip()
+        ctx = self.compact_memory.context(thread_id)
+        summary = str(ctx["summary"]).strip()
+        recent_messages = ctx["messages"]
+
+        system_parts = [
+            "Bạn là trợ lý hội thoại tiếng Việt có bộ nhớ dài hạn. "
+            "Trả lời ngắn gọn, chính xác dựa trên hồ sơ người dùng hiện hành bên dưới; "
+            "không lặp lại thông tin cũ đã đính chính hoặc thông tin nhiễu."
+        ]
+        if profile_text:
+            system_parts.append(f"[Hồ sơ người dùng hiện hành]\n{profile_text}")
+        if summary:
+            system_parts.append(f"[Tóm tắt lịch sử đã nén]\n{summary}")
+
+        lc_messages = [SystemMessage(content="\n\n".join(system_parts))]
+        for item in recent_messages:
+            if item["role"] == "user":
+                lc_messages.append(HumanMessage(content=item["content"]))
+            else:
+                lc_messages.append(AIMessage(content=item["content"]))
+
+        ai_msg = self.langchain_agent.invoke(lc_messages)
+        response_text = message_text(ai_msg).strip() or "Mình chưa có phản hồi."
+        self.compact_memory.append(thread_id, "assistant", response_text)
+
+        usage_prompt = input_tokens_from_usage([ai_msg])
+        turn_prompt_tokens = (
+            usage_prompt
+            if usage_prompt is not None
+            else self._estimate_prompt_context_tokens(user_id, thread_id)
+        )
+        self.thread_prompt_tokens[thread_id] = (
+            self.thread_prompt_tokens.get(thread_id, 0) + turn_prompt_tokens
+        )
+        self.thread_tokens[thread_id] = (
+            self.thread_tokens.get(thread_id, 0)
+            + estimate_tokens(message)
+            + estimate_tokens(response_text)
+        )
+
+        return {
+            "response": response_text,
+            "prompt_tokens": turn_prompt_tokens,
+            "mode": "live",
+        }
+
     def _maybe_build_langchain_agent(self):
-        raise NotImplementedError
+        return build_chat_model(self.config.model)
